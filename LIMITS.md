@@ -3,7 +3,7 @@
 Running list of weaknesses, unverified assumptions, and untested cases. All unmeasured numbers are marked `ESTIMATE`.
 
 ## Environment & Measured Baseline
-- **Python on `PATH`:** `python.exe` resolves to `D:/tracing/va-venv/Scripts/python.exe` (`3.12.0` AMD64). Note that `python3.exe` resolves to the Windows Store stub (`C:/Users/91902/AppData/Local/Microsoft/WindowsApps/python3.exe`), so commands must invoke `python` (or the venv path) rather than `python3`.
+- **Python on `PATH`:** `python.exe` resolves to the project virtualenv (`3.12.0` AMD64). Note that `python3.exe` resolves to the Windows Store stub, so commands must invoke `python` (or the venv path) rather than `python3`.
 - **Installed & verified packages:** `torch 2.15.0+cpu`, `torchaudio 2.11.1+cpu` (verified `MelSpectrogram` tensor execution), `speechbrain 1.1.2` (verified `EncoderClassifier` import), `fastapi 0.115.5`, `numpy 2.1.3`, `pytest 8.3.4`.
 - **`ffmpeg` on `PATH`:** `ffmpeg version 9.1-full_build-www.gyan.dev` (plus `ffprobe.exe` in the same WinGet package); verified `ffmpeg -v error ... -f null -` exits `0` on the author's own recording (not included in the repo).
 - **Tests (`pytest -v`):** Synthetic in-memory test suite (`tests/test_analyze.py`, `tests/test_audio_quality.py`, `tests/test_inference.py`, `tests/conftest.py`) requires no committed audio files and runs offline without cached weights (`20 passed` with cached weights; tests cover `GET /` HTML UI, `/health` readiness, `soundfile` WAV fast path, `ffmpeg` OGG/Opus & `8 kHz` G.711 μ-law fallback, and `5.0s` active-speech capping). Local `samples/sample.wav` checks are optional (`skipif` missing).

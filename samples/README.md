@@ -1,19 +1,13 @@
 # Sample audio
 
-We don't ship audio in the repo. Grab a short clip to test against:
+No audio ships in the repository.
 
-- **Mozilla Common Voice** — https://commonvoice.mozilla.org/en/datasets (has speaker
-  age/gender labels, useful for sanity-checking and the bonus eval harness).
-- Or record yourself: a few seconds of speech, saved as `samples/sample.wav`.
+- The test suite uses synthetic in-memory audio.
+- The optional test in `tests/test_analyze.py` that uses a local `samples/sample.wav` is skipped automatically when the file is absent.
+- The evaluation harness (`eval/run_eval.py`) uses FLEURS read-speech clips for language ID, not Common Voice; `gender` and `age_bracket` are not implemented.
 
-Quick ways to get a `sample.wav`:
+If you want to run the optional local file test, place a short mono 16 kHz WAV clip at `samples/sample.wav`:
 
 ```bash
-# from any audio/video file you have (needs ffmpeg):
 ffmpeg -i input.mp3 -ac 1 -ar 16000 samples/sample.wav
-
-# or record 5 seconds from your mic (macOS, needs ffmpeg + avfoundation):
-ffmpeg -f avfoundation -i ":0" -t 5 -ac 1 -ar 16000 samples/sample.wav
 ```
-
-The test in `tests/test_analyze.py` expects `samples/sample.wav`.

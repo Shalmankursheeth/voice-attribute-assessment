@@ -92,7 +92,7 @@ Evaluated on `google/fleurs` clips (`idx 8..15`, `n=48`, `n=8` per language acro
 | `bn` | 8 | `8/8` | `8/8` | — |
 | **Total** | **48** | **`40/48` (`83.3%`)** | **`35/48` (`72.9%`)** | Pre-fix: `34/48` (`16 kHz`), `31/48` (`8 kHz`) |
 
-- **Gated vs. raw top-1:** After the level-normalization fix, gated (`>= 0.60`) and raw top-1 give the same totals (`40/48` at `16 kHz`, `35/48` at `8 kHz` G.711). At `16 kHz`, `n=3` clips abstained (`0.3087–0.5324`) and quality flags were `{good: 46, degraded: 2, insufficient: 0}` (up from `{good: 30, degraded: 12, insufficient: 6}` before level normalization). At `8 kHz` G.711, `n=8` clips abstained (`0.2624–0.5917`) and wrong non-unknown predictions dropped from `8` to `5` (`0.6912–0.9901`).
+- **Abstentions and quality flags:** After the level-normalization fix, at `16 kHz`, `n=3` clips abstained (`0.3087–0.5324`) and quality flags were `{good: 46, degraded: 2, insufficient: 0}` (up from `{good: 30, degraded: 12, insufficient: 6}` before level normalization). At `8 kHz` G.711, `n=8` clips abstained (`0.2624–0.5917`) and wrong non-unknown predictions dropped from `8` to `5` (`0.6912–0.9901`).
 - **Confidence-bucket finding:** Measured **before** the level-normalization fix, raw confidence in `[0.45, 0.60)` achieved `0/3` accuracy at `16 kHz` and `2/5` at `8 kHz` (`2/8 = 25%` combined), and the `0.60` threshold was chosen from those counts. Clips in `[0.60, 0.75)` had `11/12` true positives combined, while high-confidence errors (`>= 0.60`) still occurred up to `0.9746` (`ur->hi`, `16 kHz`) and `0.9901` (`ur->hi`, `8 kHz` G.711), plus fresh-set `ta->ml` errors around `0.83` (`16 kHz`) and `0.84` (`8 kHz` G.711).
 - **Provisional thresholds & evaluation caveat:** `MIN_CONFIDENCE = 0.60` and `DEGRADED_MIN_CONFIDENCE = 0.60` are provisional—they were chosen on `48` clips counted at two conditions (`16 kHz` and `8 kHz` G.711) with small bucket counts (`n=1..5` below `0.60`). Because `idx 8..15` had already exhibited the original low-RMS and `ur/hi` failure modes before the normalization fix, the post-fix check reused those clips and is **not fully independent**.
 - **Live check (anecdote, `n=2`, not evidence):** One live `5 s` Chrome recording returned `"unknown"` at `0.594` (just under the `0.60` floor); the author's own `8 s` recording, uploaded through the UI, returned `"en"` at `0.998`.
@@ -102,10 +102,10 @@ Evaluated on `google/fleurs` clips (`idx 8..15`, `n=48`, `n=8` per language acro
 Run the in-process evaluation script against a local folder containing the FLEURS `<lang>_<region>/08_*.wav` .. `15_*.wav` clips (no audio is shipped in the repo):
 
 ```bash
-python eval/run_eval.py --clips-dir D:/tracing/eval_cache/fleurs
+python eval/run_eval.py --clips-dir /path/to/fleurs-clips
 ```
 
-`--clips-dir` defaults to `D:/tracing/eval_cache/fleurs`. The script runs both the `16 kHz` and `8 kHz` G.711 μ-law conditions in memory using `load_audio`, `assess_quality`, and `Predictor`.
+The clips come from the Hugging Face dataset `google/fleurs` (CC-BY-4.0), using languages `hi_in`, `en_us`, `ta_in`, `te_in`, `bn_in`, and `ur_pk` (indices `8..15` of each). `--clips-dir` is required; the script runs both the `16 kHz` and `8 kHz` G.711 μ-law conditions in memory using `load_audio`, `assess_quality`, and `Predictor`.
 
 ## 6. Latency
 
@@ -130,7 +130,7 @@ Measured with `torch.set_num_threads(1)`, `soundfile` WAV fast path, and `5.0 s`
 - **Readiness via `/health`:** `GET /health` returns `503` until `Predictor.warmup()` finishes loading and running a 5 s dummy pass at startup, then `200`. Docker Compose uses `/health` for container readiness.
 - **Audio only in memory:** `app/main.py` parses multipart uploads with `python_multipart.FormParser` (`MAX_MEMORY_FILE_SIZE` > 10 MB) to bypass Starlette's `1 MB` `SpooledTemporaryFile` disk spill. Decoding runs in RAM via `soundfile` (`io.BytesIO`) or `ffmpeg pipe:0 -> pipe:1`, and request buffers (`raw`, `wave`) are deleted in `finally`. The browser UI (`app/static/index.html`) stores recorded audio only in an in-memory `Blob` dropped after each request and uses no `localStorage`, `sessionStorage`, `IndexedDB`, or external scripts/fonts. The container runs as non-root `appuser` (UID `10001`) with `/tmp` mounted as `tmpfs` (`64m,noexec,nosuid`) and no audio volumes.
 - **Empty `docker diff` and `--network none` verification:** `docker diff` on the running container was empty after 37 requests and again after 20 `webm/opus` requests (with `/tmp` empty). Running the image with `docker run --network none` passed `GET /health` (`2619.0 ms`) and `POST /analyze` (`200 OK`, `147 ms`).
-- **No audio in logs:** Request logs record only `contact_id`, `quality`, `lang`, `conf`, and `processing_ms`; raw audio bytes and waveforms are never logged.
+- **No audio in logs:** Request logs record only `contact_id`, `quality`, `lang`, `conf`, and `processing_ms`; a `60 s` truncation also logs a warning with sample counts but no audio, and raw audio bytes and waveforms are never logged.
 
 ## 8. Known limits
 

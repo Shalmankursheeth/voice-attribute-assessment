@@ -18,7 +18,6 @@ if str(REPO_ROOT) not in sys.path:
 from app.audio import assess_quality, load_audio
 from app.inference import Predictor
 
-DEFAULT_CLIPS_DIR = Path("D:/tracing/eval_cache/fleurs")
 IDX_MIN = 8
 IDX_MAX = 15
 README_BASELINES = {
@@ -151,8 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--clips-dir",
         type=Path,
-        default=DEFAULT_CLIPS_DIR,
-        help=f"Path to local FLEURS clips directory (default: {DEFAULT_CLIPS_DIR})",
+        required=True,
+        help="Path to local FLEURS clips directory (expects <lang>_<region>/NN_*.wav files).",
     )
     args = parser.parse_args(argv)
 
