@@ -14,6 +14,7 @@ import time
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 import numpy as np
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import FormParser, parse_options_header
@@ -120,6 +121,13 @@ async def _read_audio_part_in_memory(request: Request) -> bytes:
 @app.get("/healthz")
 async def healthz() -> dict:
     return {"ok": True}
+
+
+@app.get("/health")
+async def health() -> JSONResponse:
+    if not predictor.is_loaded():
+        return JSONResponse(status_code=503, content={"ok": False, "model_loaded": False})
+    return JSONResponse(status_code=200, content={"ok": True, "model_loaded": True})
 
 
 @app.post("/analyze", response_model=AnalyzeResponse)

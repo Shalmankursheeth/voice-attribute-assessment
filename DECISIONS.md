@@ -88,3 +88,18 @@ All unmeasured numbers are marked `ESTIMATE`. Targets from `README.md` are marke
   - `10.00 MB` (`250s`, 48 kHz stereo `320 kbps` MP3, truncated at `60.05s`): `142.6 – 184.8 ms` (`rc=0`, clean exit)
   - Setting `DECODE_TIMEOUT_SEC = 2.0` gives `~10x` margin over the `184.8 ms` worst-case measured decode while bounding worker hangs.
 - **What would change my mind:** Callers needing language ID from speech occurring after the 60s mark (e.g., 60s of hold music/IVR before a caller speaks), or Docker CPU throttling pushing worst-case `10 MB` decode above `1.0s` → switch to rejecting/sliding-window sampling after 60s or raise `DECODE_TIMEOUT_SEC`.
+
+---
+
+## 7. Containerization, Offline Weights & `/health` Readiness (`Dockerfile`, `docker-compose.yml`)
+- **Decision:** Build on `python:3.12-slim` with `ffmpeg`, install CPU-only `torch==2.15.0+cpu` and `torchaudio==2.11.1+cpu` before pinned `requirements.txt`, bake `speechbrain/lang-id-voxlingua107-ecapa` into `/app/pretrained_models/lang-id-voxlingua107-ecapa` at build time (dropping `/root/.cache/huggingface` & `/root/.cache/pip`), set `HF_HUB_OFFLINE=1`, `OFFLINE_MODE=1`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, run as non-root `appuser` (UID `10001`), mount only `tmpfs` `/tmp` (no audio volumes), and gate Docker healthcheck on `GET /health` (`503` until `predictor.is_loaded()` after warmup, then `200`).
+- **Alternatives rejected:**
+  - Default PyPI `torch` wheel: pulls large CUDA runtime dependencies (~3+ GB extra) unused on CPU containers.
+  - Downloading weights at first container startup / mounting a host volume: breaks offline `docker compose up` and introduces runtime network/cache flakiness.
+  - Running as root or checking `/healthz` for readiness: `/healthz` returns `200` before `lifespan` finishes warmup, whereas `/health` gates traffic on warmup completion.
+- **Evidence (measured on built `voice-attribute-assessment-api` image):**
+  - *Image size:* `2.78 GB` (`torch 2.15.0+cpu`, `cuda_available: False`, `uid=10001(appuser)`).
+  - *Cold start:* `/health` returned `200` in `5707.0 ms` (`docker compose up -d`); Docker healthcheck marked `healthy` in `11201.2 ms` (5s interval).
+  - *5s WAV `/analyze` in container (35 runs):* server `processing_ms` **`min=183, median=253.0, p95=328, worst=383 ms`** (client wall `200.1 / 273.4 / 350.6 / 409.2 ms`); compressed `OGG/Opus` also succeeded (`542 ms`, `200 OK`).
+  - *No runtime network & zero disk audio:* `docker diff` after 37 requests was completely empty (`(empty)`), `/tmp` contained zero files, and `docker run --network none` (`NetworkMode=none`) passed `/health` (`2619.0 ms`) and `POST /analyze` (`200 OK`, `147 ms`) cleanly.
+- **What would change my mind:** If image size (`2.78 GB`) must shrink below `~1 GB`, switch to multi-stage build + ONNX Runtime instead of full PyTorch (`torch` + `torchaudio` + `scipy` account for most of the image size).

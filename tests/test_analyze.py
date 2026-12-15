@@ -34,6 +34,20 @@ def test_healthz():
     assert client.get("/healthz").json()["ok"] is True
 
 
+def test_health_reflects_model_loaded(monkeypatch):
+    from app.main import predictor
+
+    monkeypatch.setattr(predictor, "is_loaded", lambda: False)
+    r503 = client.get("/health")
+    assert r503.status_code == 503
+    assert r503.json()["ok"] is False
+
+    monkeypatch.setattr(predictor, "is_loaded", lambda: True)
+    r200 = client.get("/health")
+    assert r200.status_code == 200
+    assert r200.json()["ok"] is True
+
+
 def test_analyze_returns_contract():
     wav_bytes = _make_synthetic_wav()
     res = client.post("/analyze", files={"audio": ("synthetic.wav", io.BytesIO(wav_bytes), "audio/wav")})
