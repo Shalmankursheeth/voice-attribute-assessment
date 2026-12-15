@@ -103,3 +103,16 @@ All unmeasured numbers are marked `ESTIMATE`. Targets from `README.md` are marke
   - *5s WAV `/analyze` in container (35 runs):* server `processing_ms` **`min=183, median=253.0, p95=328, worst=383 ms`** (client wall `200.1 / 273.4 / 350.6 / 409.2 ms`); compressed `OGG/Opus` also succeeded (`542 ms`, `200 OK`).
   - *No runtime network & zero disk audio:* `docker diff` after 37 requests was completely empty (`(empty)`), `/tmp` contained zero files, and `docker run --network none` (`NetworkMode=none`) passed `/health` (`2619.0 ms`) and `POST /analyze` (`200 OK`, `147 ms`) cleanly.
 - **What would change my mind:** If image size (`2.78 GB`) must shrink below `~1 GB`, switch to multi-stage build + ONNX Runtime instead of full PyTorch (`torch` + `torchaudio` + `scipy` account for most of the image size).
+
+---
+
+## 8. Single-Page Browser UI (`app/static/index.html`, `GET /`)
+- **Decision:** Serve a self-contained single-page HTML/CSS/JS UI at `GET /` using `FileResponse("app/static/index.html", media_type="text/html")`. Use zero external scripts, zero external fonts, and zero browser storage (`localStorage`/`sessionStorage`/`IndexedDB`). Record audio via `navigator.mediaDevices.getUserMedia` + `MediaRecorder` into an in-memory `Blob` only, send field `"audio"` via same-origin `fetch("/analyze", { method: "POST", body: FormData })`, disable buttons while in flight, drop the `Blob` (`null`) and clear the file input in `finally`, display `gender`/`age_bracket` as `"not analysed"`, and map `audio_quality === "insufficient"`, `language === "unknown"`, mic errors, HTTP `400/413/422/5xx`, and network failures to plain-words messages.
+- **Alternatives rejected:**
+  - Mounting `StaticFiles` at `/`: shadows FastAPI API routes (`/analyze`, `/health`, `/healthz`).
+  - External frontend frameworks, Google Fonts/CDNs, or browser persistence (`localStorage`/`IndexedDB`): breaks air-gapped/offline usage and risks retaining caller audio/metadata on the client.
+- **Evidence (measured against rebuilt `voice-attribute-assessment-api-1` container on `http://localhost:8000`):**
+  - `GET /` returned `200 OK`, `content-type: text/html; charset=utf-8` (`17,334` bytes), containing `"Audio is processed in memory and never saved"`.
+  - `POST /analyze` with a `5.0s` in-memory `ffmpeg` `webm/opus` clip (`10,343` bytes, `32 kbps`, `20` runs): server `processing_ms` **`min=197.0, median=218.0, p95=349.0, worst=754.0 ms`** (client wall **`min=218.7, median=240.9, p95=378.2, worst=822.2 ms`**; run 1 was `754 ms` / `822.2 ms`, runs 2–20 were `197–349 ms` server / `218.7–378.2 ms` client); `audio_quality="good"`, `language="unknown"` (`0.4208`).
+  - `docker diff voice-attribute-assessment-api-1` remained empty afterwards.
+- **What would change my mind:** If live Safari `MediaRecorder` (`mp4/aac` with trailing `moov` atom) fails on `ffmpeg pipe:0` -> switch `load_audio` to in-memory PyAV (`av.open(io.BytesIO(raw))`).
