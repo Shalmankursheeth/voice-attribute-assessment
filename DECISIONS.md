@@ -64,3 +64,19 @@ All unmeasured numbers are marked `ESTIMATE`. Targets from `README.md` are marke
   - *Risky Assumption #5 (Codecs over `pipe:0`):* `ffmpeg` `pipe:0` reliably decodes all target formats (`wav`, `mp3`, `ogg/opus`, browser `webm/opus`, `m4a`) without requiring a seekable file on disk.
   - *Cheap test:* Pipe 1-second payloads of `wav`, `mp3`, `ogg/opus`, `webm/opus`, `m4a`, and truncated/corrupt bytes through `ffmpeg pipe:0 -> pipe:1` and verify exit behavior, decoded waveform, and zero disk writes.
 - **What would change my mind:** `m4a`/`mp4` (trailing `moov` atom) or browser `webm/opus` failing on non-seekable `pipe:0` → replace `ffmpeg` CLI piping with in-memory **PyAV** (`av.open(io.BytesIO(raw))`), which supports seeking purely in RAM.
+
+---
+
+## 6. Bounded Decoded Duration (`MAX_DECODE_SEC = 60.0`) & Timeout (`DECODE_TIMEOUT_SEC = 2.0`)
+- **Decision:** Stop `ffmpeg` at `60.05s`, truncate any waveform exceeding `MAX_DECODE_SEC = 60.0` (`960,000` samples, `~3.84 MB` `float32` at 16 kHz) with a visible `WARNING` log, and set `DECODE_TIMEOUT_SEC = 2.0`.
+- **Alternatives rejected:**
+  - Rejecting inputs `> 60s` with `AudioDecodeError` (`insufficient`): silently drops valid long call recordings/voicemails that could otherwise be scored on their first 60s.
+  - Leaving decoded duration unbounded or `DECODE_TIMEOUT_SEC = 15.0` (`ESTIMATE`): a small low-bitrate compressed upload could expand into hours of PCM and exhaust RAM/CPU, and 15s stalls a worker far longer than needed.
+- **Evidence (measured in memory via `ffmpeg` `pipe:0 -> pipe:1`):**
+  - `60s` WAV (`1.92 MB`): `58.7 – 63.6 ms`
+  - `65s` WAV (`2.08 MB`, truncated at `60.05s`): `61.2 – 62.7 ms`
+  - `60s` MP3 (`128 kbps`, `0.96 MB`): `71.4 – 100.8 ms`
+  - `60s` OGG/Opus (`64 kbps`, `0.31 MB`): `125.6 – 131.5 ms`
+  - `10.00 MB` (`250s`, 48 kHz stereo `320 kbps` MP3, truncated at `60.05s`): `142.6 – 184.8 ms` (`rc=0`, clean exit)
+  - Setting `DECODE_TIMEOUT_SEC = 2.0` gives `~10x` margin over the `184.8 ms` worst-case measured decode while bounding worker hangs.
+- **What would change my mind:** Callers needing language ID from speech occurring after the 60s mark (e.g., 60s of hold music/IVR before a caller speaks), or Docker CPU throttling pushing worst-case `10 MB` decode above `1.0s` → switch to rejecting/sliding-window sampling after 60s or raise `DECODE_TIMEOUT_SEC`.

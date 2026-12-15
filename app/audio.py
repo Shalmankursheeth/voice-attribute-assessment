@@ -5,12 +5,19 @@ never touch disk.
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 
 import numpy as np
 
+logger = logging.getLogger("caller_attribute_api")
+
 TARGET_SR = 16000
-DECODE_TIMEOUT_SEC = 15.0
+# Bounded by measured worst-case 10.0 MB MP3 decode (184.8 ms max -> ~10x safety margin).
+DECODE_TIMEOUT_SEC = 2.0
+# Stop ffmpeg right after MAX_DECODE_SEC so small compressed files cannot expand into hours of PCM.
+MAX_DECODE_SEC = 60.0
+_FFMPEG_PROBE_MARGIN_SEC = 0.05
 
 # Signal quality thresholds (see DECISIONS.md #3 and LIMITS.md):
 # Floor at -100 dBFS (just below 16-bit PCM dynamic range) to avoid -240 dBFS
@@ -58,6 +65,8 @@ def load_audio(raw: bytes, target_sr: int = TARGET_SR) -> tuple[np.ndarray, int]
         "-vn",
         "-sn",
         "-dn",
+        "-t",
+        f"{MAX_DECODE_SEC + _FFMPEG_PROBE_MARGIN_SEC:.2f}",
         "-f",
         "f32le",
         "-ac",
@@ -83,6 +92,16 @@ def load_audio(raw: bytes, target_sr: int = TARGET_SR) -> tuple[np.ndarray, int]
     wave = np.frombuffer(proc.stdout, dtype=np.float32).copy()
     if wave.size == 0 or not np.all(np.isfinite(wave)):
         raise AudioDecodeError("decoded waveform is empty or non-finite")
+
+    max_samples = int(round(MAX_DECODE_SEC * target_sr))
+    if wave.size > max_samples:
+        logger.warning(
+            "Decoded audio exceeded %.1fs limit; truncated from %d to %d samples",
+            MAX_DECODE_SEC,
+            wave.size,
+            max_samples,
+        )
+        wave = wave[:max_samples]
 
     return wave, target_sr
 
