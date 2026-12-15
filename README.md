@@ -97,6 +97,16 @@ Evaluated on `google/fleurs` clips (`idx 8..15`, `n=48`, `n=8` per language acro
 - **Provisional thresholds & evaluation caveat:** `MIN_CONFIDENCE = 0.60` and `DEGRADED_MIN_CONFIDENCE = 0.60` are provisional—they were chosen on `48` clips counted at two conditions (`16 kHz` and `8 kHz` G.711) with small bucket counts (`n=1..5` below `0.60`). Because `idx 8..15` had already exhibited the original low-RMS and `ur/hi` failure modes before the normalization fix, the post-fix check reused those clips and is **not fully independent**.
 - **Live check (anecdote, `n=2`, not evidence):** One live `5 s` Chrome recording returned `"unknown"` at `0.594` (just under the `0.60` floor); the author's own `8 s` recording, uploaded through the UI, returned `"en"` at `0.998`.
 
+### Reproduce the evaluation
+
+Run the in-process evaluation script against a local folder containing the FLEURS `<lang>_<region>/08_*.wav` .. `15_*.wav` clips (no audio is shipped in the repo):
+
+```bash
+python eval/run_eval.py --clips-dir D:/tracing/eval_cache/fleurs
+```
+
+`--clips-dir` defaults to `D:/tracing/eval_cache/fleurs`. The script runs both the `16 kHz` and `8 kHz` G.711 μ-law conditions in memory using `load_audio`, `assess_quality`, and `Predictor`.
+
 ## 6. Latency
 
 Measured with `torch.set_num_threads(1)`, `soundfile` WAV fast path, and `5.0 s` active-speech capping:
