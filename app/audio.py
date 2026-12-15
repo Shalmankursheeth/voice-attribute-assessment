@@ -1,29 +1,142 @@
-"""Audio loading / decoding helpers.
+"""Audio loading / decoding helpers and deterministic signal quality checks.
 
-The upload may be WAV, MP3, webm/opus (browser recordings), etc. You'll want to
-decode to a mono waveform at a known sample rate and judge whether it's usable.
-These are stubs — wire in librosa / soundfile / ffmpeg (or whatever you prefer).
+All decoding runs purely in memory via ffmpeg pipe:0 -> pipe:1 so audio bytes
+never touch disk.
 """
 from __future__ import annotations
+
+import subprocess
 
 import numpy as np
 
 TARGET_SR = 16000
+DECODE_TIMEOUT_SEC = 15.0
+
+# Signal quality thresholds (see DECISIONS.md #3 and LIMITS.md):
+# Floor at -100 dBFS (just below 16-bit PCM dynamic range) to avoid -240 dBFS
+# inflation on digital-silence pauses.
+EPS_FLOOR = 1e-5
+FRAME_WIN_SEC = 0.020
+FRAME_HOP_SEC = 0.010
+
+MIN_DURATION_SEC = 0.8
+GOOD_DURATION_SEC = 1.5
+
+MIN_RMS_DBFS = -50.0
+GOOD_RMS_DBFS = -38.0
+
+CLIP_AMPLITUDE = 0.99
+DEGRADED_CLIP_FRAC = 0.0025   # 0.25%
+INSUFFICIENT_CLIP_FRAC = 0.05  # 5.0%
+
+ACTIVE_OFFSET_DB = 6.0
+MIN_ACTIVE_SEC = 0.5
+MIN_ACTIVE_RATIO = 0.15
+
+MIN_SNR_DB = 6.0
+GOOD_SNR_DB = 15.0
+
+
+class AudioDecodeError(ValueError):
+    """Raised when uploaded bytes cannot be decoded into a valid waveform."""
 
 
 def load_audio(raw: bytes, target_sr: int = TARGET_SR) -> tuple[np.ndarray, int]:
-    """Decode raw bytes to a mono float32 waveform at `target_sr`.
+    """Decode raw audio bytes in memory to a mono float32 waveform at `target_sr`."""
+    if not raw:
+        raise AudioDecodeError("empty audio payload")
+    if target_sr <= 0:
+        raise AudioDecodeError("invalid target sample rate")
 
-    TODO: implement real decoding (handle mp3/webm/opus, resample, to mono).
-    Right now it returns silence so the service boots.
-    """
-    raise NotImplementedError("decode the uploaded audio to a mono waveform")
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-f",
+        "f32le",
+        "-ac",
+        "1",
+        "-ar",
+        str(target_sr),
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=raw,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=DECODE_TIMEOUT_SEC,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise AudioDecodeError("ffmpeg decode failed") from exc
+
+    if proc.returncode != 0 or not proc.stdout:
+        raise AudioDecodeError("unable to decode audio stream")
+
+    wave = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    if wave.size == 0 or not np.all(np.isfinite(wave)):
+        raise AudioDecodeError("decoded waveform is empty or non-finite")
+
+    return wave, target_sr
 
 
 def assess_quality(wave: np.ndarray, sr: int) -> str:
-    """Return 'good' | 'degraded' | 'insufficient'.
+    """Return 'good' | 'degraded' | 'insufficient' from deterministic signal metrics."""
+    if sr <= 0 or wave.ndim != 1 or wave.size == 0 or not np.all(np.isfinite(wave)):
+        return "insufficient"
 
-    TODO: base this on duration, energy / SNR, clipping, etc. — so the API can be
-    honest about low-confidence inputs instead of guessing.
-    """
-    return "insufficient"
+    n = wave.size
+    duration_s = n / float(sr)
+
+    rms = float(np.sqrt(np.mean(wave.astype(np.float64) ** 2)))
+    rms_dbfs = 20.0 * float(np.log10(max(rms, EPS_FLOOR)))
+    clip_frac = float(np.mean(np.abs(wave) >= CLIP_AMPLITUDE))
+
+    win = max(1, int(FRAME_WIN_SEC * sr))
+    hop = max(1, int(FRAME_HOP_SEC * sr))
+    if n < win:
+        frames = wave[None, :]
+        step_s = duration_s
+    else:
+        starts = range(0, n - win + 1, hop)
+        frames = np.stack([wave[s : s + win] for s in starts])
+        step_s = hop / float(sr)
+
+    frame_rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
+    frame_db = 20.0 * np.log10(np.maximum(frame_rms, EPS_FLOOR))
+
+    p15 = float(np.percentile(frame_db, 15))
+    p90 = float(np.percentile(frame_db, 90))
+    est_snr_db = p90 - p15
+
+    active_thresh_db = max(p15 + ACTIVE_OFFSET_DB, MIN_RMS_DBFS)
+    active_mask = frame_db >= active_thresh_db
+    active_s = float(np.sum(active_mask) * step_s)
+    active_ratio = float(np.mean(active_mask))
+
+    if (
+        duration_s < MIN_DURATION_SEC
+        or rms_dbfs < MIN_RMS_DBFS
+        or clip_frac >= INSUFFICIENT_CLIP_FRAC
+        or active_s < MIN_ACTIVE_SEC
+        or active_ratio < MIN_ACTIVE_RATIO
+        or est_snr_db < MIN_SNR_DB
+    ):
+        return "insufficient"
+
+    if (
+        duration_s < GOOD_DURATION_SEC
+        or rms_dbfs < GOOD_RMS_DBFS
+        or clip_frac >= DEGRADED_CLIP_FRAC
+        or est_snr_db < GOOD_SNR_DB
+    ):
+        return "degraded"
+
+    return "good"

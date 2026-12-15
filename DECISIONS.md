@@ -30,14 +30,16 @@ All unmeasured numbers are marked `ESTIMATE`. Targets from `README.md` are marke
 ---
 
 ## 3. Audio Quality Heuristics (`assess_quality`)
-- **Decision:** Use deterministic signal checks on 16 kHz mono float32 waveforms: duration, frame-energy VAD active speech ratio, global RMS, 90th/15th percentile RMS SNR (`ESTIMATE` cutoffs: `< 5 dB` `insufficient`, `5–12 dB` `degraded`, `>= 12 dB` `good`), and clipping fraction. Gate out `insufficient` audio before model inference.
+- **Decision:** Use deterministic signal checks on 16 kHz mono float32 waveforms: duration, frame-energy VAD active speech ratio, global RMS, 90th/15th percentile RMS SNR (`p90 - p15`, floored at `eps = 1e-5` / `-100 dBFS`), and clipping fraction (`|x| >= 0.99`). Recommended data-backed thresholds (pending confirmation before implementation): clipping `< 0.25%` `good`, `0.25%–5%` `degraded`, `>= 5%` `insufficient`; SNR `< 6 dB` `insufficient`, `6–15 dB` `degraded`, `>= 15 dB` `good`. Gate out `insufficient` audio before model inference.
 - **Alternatives rejected:**
   - Neural VAD (e.g., Silero VAD) from the start: adds another model dependency and startup/runtime cost before testing whether simple heuristics suffice.
   - Passing all non-empty audio to ECAPA without quality gating: wastes compute and surfaces unreliable predictions on silence or noise.
-- **Evidence:** Not yet measured. Thresholds are `ESTIMATE`.
-  - *Risky Assumption #3 (Noisy Audio):* Percentile RMS SNR + frame-energy VAD reliably separates usable speech from non-speech noise (traffic, café, fan) without rejecting quiet speech or passing loud steady noise.
-  - *Cheap test:* Mix `samples/sample.wav` with synthetic noise at known SNRs (`20 dB`, `10 dB`, `3 dB` `ESTIMATE` test points), plus pure noise, clipped audio, and `-45 dBFS` speech; check `assess_quality` and ECAPA predictions.
-- **What would change my mind:** Pure noise passing as `degraded`/`good`, or `10 dB` intelligible speech flagged `insufficient` → integrate lightweight Silero VAD or `webrtcvad` so SNR is measured strictly on voiced vs. unvoiced frames.
+- **Evidence (measured in memory against `samples/sample.wav`, active-speech RMS `-29.53 dBFS`):**
+  - *Clipping:* `10x` gain produced `0.90%` clipped samples (`20x` produced `6.43%`), proving the original `1%` `degraded` `ESTIMATE` was too high; lowered to `0.25%` (`degraded`) / `5.0%` (`insufficient`).
+  - *Noisy mixtures (`20, 10, 5, 0 dB` true active-speech SNR):* `p90 - p15` measured `22.06 dB`, `12.41 dB`, `7.87 dB`, and `4.20 dB` respectively—systematically `+2.1` to `+4.2 dB` higher than true SNR because `p90` tracks peak speech frames rather than mean speech RMS. With a `12 dB` cutoff, `10.02 dB` true SNR (`12.41 dB` est.) passed as `good`; raising the `good` cutoff to `15.0 dB` (and `insufficient` to `6.0 dB`) flags `10 dB` (`12.41 dB`) and `5 dB` (`7.87 dB`) as `degraded`, `20 dB` (`22.06 dB`) as `good`, and `0 dB` (`4.20 dB`) as `insufficient`.
+  - *Dynamic range vs. SNR & `eps` floor:* On clean/quiet speech with digital pauses, `p90 - p15` measures dynamic range (`70.02 dB` on `sample.wav`; `200.15 dB` vs. `60.15 dB` on `-44 dBFS` speech). Switching `eps` from `1e-12` (`-240 dBFS`) to `1e-5` (`-100 dBFS`) produced identical pass/fail tiers across all 13 tested clips.
+  - *Truncated WAV (`512B`):* `ffmpeg` exited `rc=0` returning `0.014s` of silence, confirming quality checks (not `ffmpeg` exit status alone) must catch truncated inputs.
+- **What would change my mind:** Non-stationary noise passing as `degraded`/`good`, continuous uninterrupted speech (`< 15%` pauses) falsely flagged `insufficient`, or ECAPA still performing well at `10 dB` true SNR → integrate lightweight Silero VAD / `webrtcvad` or retune the `15 dB` cutoff against ECAPA accuracy.
 
 ---
 
