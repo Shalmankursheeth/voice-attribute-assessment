@@ -30,6 +30,13 @@ def _make_synthetic_wav(duration_s: float = 3.0, sr: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+def test_index_returns_html():
+    res = client.get("/")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/html")
+    assert "Audio is processed in memory and never saved" in res.text
+
+
 def test_healthz():
     assert client.get("/healthz").json()["ok"] is True
 

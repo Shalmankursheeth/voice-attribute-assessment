@@ -10,11 +10,12 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 import os
+from pathlib import Path
 import time
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 import numpy as np
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import FormParser, parse_options_header
@@ -116,6 +117,14 @@ async def _read_audio_part_in_memory(request: Request) -> bytes:
     if len(audio_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Audio exceeds 10 MB limit")
     return audio_bytes
+
+
+_INDEX_HTML = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(_INDEX_HTML, media_type="text/html")
 
 
 @app.get("/healthz")
