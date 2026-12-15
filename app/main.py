@@ -6,11 +6,15 @@ bytes and waveforms are never written to disk or logged.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import logging
+import os
 import time
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
+import numpy as np
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import FormParser, parse_options_header
 
@@ -24,8 +28,18 @@ logger = logging.getLogger("caller_attribute_api")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_MULTIPART_OVERHEAD = 64 * 1024
 
-app = FastAPI(title="Caller Attribute Inference")
 predictor = Predictor()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Load and warm up model weights once at server startup (never on bare import)."""
+    if predictor.has_local_weights() or os.getenv("OFFLINE_MODE") != "1":
+        await asyncio.to_thread(predictor.warmup)
+    yield
+
+
+app = FastAPI(title="Caller Attribute Inference", lifespan=lifespan)
 
 
 def _unknown_attrs() -> dict[str, Attribute]:
@@ -34,6 +48,13 @@ def _unknown_attrs() -> dict[str, Attribute]:
         "age_bracket": Attribute(),
         "language": Attribute(),
     }
+
+
+def _decode_and_assess(raw: bytes) -> tuple[np.ndarray, int, str]:
+    """Decode raw audio bytes and compute quality in a worker thread."""
+    wave, sr = load_audio(raw)
+    quality = assess_quality(wave, sr)
+    return wave, sr, quality
 
 
 async def _read_audio_part_in_memory(request: Request) -> bytes:
@@ -112,10 +133,9 @@ async def analyze(request: Request) -> AnalyzeResponse:
     wave = None
 
     try:
-        wave, sr = load_audio(raw)
-        quality = assess_quality(wave, sr)
+        wave, sr, quality = await asyncio.to_thread(_decode_and_assess, raw)
         if quality != "insufficient":
-            attrs = predictor.predict(wave, sr)
+            attrs = await asyncio.to_thread(predictor.predict, wave, sr, quality)
     except AudioDecodeError:
         quality = "insufficient"
         attrs = _unknown_attrs()
