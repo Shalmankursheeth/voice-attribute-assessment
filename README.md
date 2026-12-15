@@ -1,93 +1,79 @@
-# Caller Attribute Inference — Dialflo Engineering Assessment
+# Caller Attribute Inference
 
-Thanks for taking the time. This is a **hands-on, AI-assisted build**.
+## 1. What this is
 
----
+This service implements **spoken language detection** from caller audio using the pretrained `speechbrain/lang-id-voxlingua107-ecapa` model (107 languages). Language ID was chosen because ECAPA-TDNN runs on CPU in a few hundred milliseconds without an autoregressive ASR decoder step (unlike Whisper, which pads inputs to 30 seconds).
 
-## Background
+`gender` and `age_bracket` are intentionally unimplemented and always return `"unknown"` (`confidence: 0.0`) to keep the scope focused on one attribute.
 
-To personalize a voice AI call, our agents need to infer **caller attributes from audio alone**, with no prior data about the contact. Your task is a backend service that takes caller audio and returns an estimated attribute, with a confidence score.
+## 2. Run it
 
-## Your task
+**Docker is the supported way to run this service.** CPU-only PyTorch (`torch==2.15.0+cpu` and `torchaudio==2.11.1+cpu`) is installed separately in the `Dockerfile` before `requirements.txt` so `speechbrain` does not pull CUDA packages, and `ffmpeg` is bundled in the image.
 
-**Pick ONE** of these to implement well:
+Start the API and UI with Docker Compose:
 
-1. **Gender** — `male | female | unknown`
-2. **Age bracket** — `18-30 | 31-45 | 46-60 | 60+ | unknown`
-3. **Language / accent** — best-effort language or accent of the speaker
+```bash
+docker compose up
+```
 
-Build a service around the attribute you chose:
+Internet access is required at **build time only** to install packages and bake the public `speechbrain/lang-id-voxlingua107-ecapa` weights into the image. The running container runs offline (`HF_HUB_OFFLINE=1`, `OFFLINE_MODE=1`) and needs no network access.
 
-- **Task 1 — Audio ingestion.** Accept audio over HTTP (`multipart` upload is fine). Handle real-world conditions: noisy environments, compressed codecs.
-- **Task 2 — Inference.** Estimate your chosen attribute from the audio. Any approach: a pretrained model, acoustic feature extraction, or a hybrid pipeline. Reason about your choice.
-- **Task 3 — API.** Expose a clean `POST /analyze` returning the contract below, with a confidence score and an `audio_quality` flag. Low-latency enough for real-time calls.
-- **Task 4 — A simple UI.** A small page where someone can **record or upload audio and see the prediction + confidence**. Wire it front-to-back. Keep it minimal — function over polish.
-- **Task 5 — Reliability & ops.** Fail gracefully, add basic logging/timing, and containerize (`docker compose up` should work with only public model weights).
+- **Web UI:** Open `http://localhost:8000` to record from a microphone or upload an audio file.
+- **Analyze a file with `curl`:**
 
-### API contract
+  ```bash
+  curl -X POST http://localhost:8000/analyze -F "audio=@/path/to/your-clip.wav"
+  ```
 
-`POST /analyze` — multipart audio upload. Return the attribute you implemented; leave the others as `"unknown"`.
+- **Run tests (`pytest`):**
+
+  ```bash
+  docker compose run --rm --no-deps api pytest -q
+  ```
+
+  (If running `pytest -q` directly on a host machine, install the CPU `torch`/`torchaudio` wheels from `Dockerfile` and `requirements.txt` first. The test suite uses synthetic in-memory audio and runs offline; the local `samples/sample.wav` test skips automatically if that file is absent.)
+
+## 3. API
+
+### `POST /analyze`
+
+Accepts a `multipart/form-data` request containing an `audio` file field (max 10 MB).
+
+Example response:
 
 ```json
 {
-  "contact_id": "uuid",
-  "gender":      { "prediction": "male|female|unknown", "confidence": 0.87 },
-  "age_bracket": { "prediction": "18-30|31-45|46-60|60+|unknown", "confidence": 0.63 },
-  "language":    { "prediction": "en|hi|...|unknown", "confidence": 0.5 },
-  "processing_ms": 142,
-  "audio_quality": "good|degraded|insufficient"
+  "contact_id": "550e8400-e29b-41d4-a716-446655440000",
+  "gender": { "prediction": "unknown", "confidence": 0.0 },
+  "age_bracket": { "prediction": "unknown", "confidence": 0.0 },
+  "language": { "prediction": "en", "confidence": 0.9588 },
+  "processing_ms": 253,
+  "audio_quality": "good"
 }
 ```
 
-## Constraints & considerations
+- `GET /` serves the single-page browser UI.
+- `GET /health` returns `200` (`{"ok": true, "model_loaded": true}`) once startup warmup completes, or `503` while loading.
+- `GET /healthz` returns `200` (`{"ok": true}`) as a basic liveness check.
 
-**Time:** up to **6 hours**\
-· **AI:** [Gemini CLI](https://github.com/google-gemini/gemini-cli) routed through a key we give you (see [SETUP.md](https://github.com/digicrowapp/voice-attribute-assessment/blob/main/SETUP.md)).\
-Use it however you'd actually work.
+#### `audio_quality` values
 
-- **Real-world audio** — calls have background, road, and environmental noise. Degrade gracefully and surface `audio_quality` rather than silently returning garbage.
-- **Latency** — aim for end-to-end inference under **500ms** on a 5-second chunk.
-- **Privacy** — treat audio as PII; don't persist it beyond the request. Note how you ensure that.
-- **Portability** — runs via `docker compose up` with no external deps beyond public model weights.
+- `good`: Duration `>= 1.5 s`, active speech `>= 0.5 s` and `>= 15%` of frames, clipping `< 0.25%` of samples, estimated SNR (`p90 - p15`) `>= 15 dB`, and raw RMS `>= -75.0 dBFS`. Prediction runs normally.
+- `degraded`: Signal is usable but short (`0.8 s` to `< 1.5 s`), mildly clipped (`0.25%` to `< 5.0%`), or noisy (`6 dB` to `< 15 dB` estimated SNR). Prediction runs, confidence is scaled by `0.85`, and predictions below `0.60` after scaling return `"unknown"`.
+- `insufficient`: Empty or undecodable audio, duration `< 0.8 s`, dead-mic/digital silence (`< -75.0 dBFS` raw RMS), heavy clipping (`>= 5.0%`), active speech `< 0.5 s` or `< 15%`, or estimated SNR `< 6 dB`. Inference is skipped and `language` returns `{"prediction": "unknown", "confidence": 0.0}` with HTTP `200`.
 
-## Bonus
+#### Error status codes (`POST /analyze`)
 
-- **Real-time streaming** — a WebSocket endpoint emitting progressive predictions as chunks arrive.
-- **A second attribute** — add one of the other two.
-- **Eval harness** — a script that runs your model against a public dataset (e.g. Mozilla Common Voice) and prints accuracy + confidence calibration.
+- `400`: Request is not `multipart/form-data`, is missing the multipart boundary, has an invalid `Content-Length` header, or has a malformed multipart body.
+- `413`: Upload exceeds the 10 MB limit (`MAX_UPLOAD_BYTES` plus 64 KB multipart overhead).
+- `422`: Valid multipart request, but the required `audio` file field is missing.
 
-## Submitting your work
+## 4. How it works
 
-Reply to your invitation email with the repo link and we'll get back to you.
-
-## What's here
-
-```
-app/
-  main.py        FastAPI skeleton — POST /analyze returning the contract (stubbed)
-  inference.py   predict() — IMPLEMENT your chosen attribute here
-  audio.py       audio loading/decoding helpers (stubs)
-tests/
-  test_analyze.py  a stub test to extend
-samples/
-  README.md      how to grab a sample audio clip (we don't ship audio)
-Dockerfile, docker-compose.yml, requirements.txt
-```
-
-## Running it
-
-```bash
-pip install -r requirements.txt
-uvicorn app.main:app --reload       # on :8000
-# then POST an audio file to /analyze, and build your UI against it
-```
-
-## Suggested tools
-
-`pyannote.audio` · `SpeechBrain` · `openSMILE` · `librosa` · `Whisper` · `FastAPI` · `ffmpeg` · Mozilla Common Voice · VoxCeleb — but use anything you like.
-
-## A note
-
-**Use the provided key** (see `SETUP.md`) for your AI usage.
-
-Good luck, and have fun with it.
+1. **Decode in memory:** Multipart uploads are parsed strictly in RAM (bypassing Starlette's 1 MB disk spool) and decoded to 16 kHz mono `float32` PCM—directly via `soundfile` for 16 kHz RIFF/WAVE files, or via `ffmpeg` (`pipe:0` to `pipe:1`) for other formats/sample rates—capped at `60.0 s` (`2.0 s` decode timeout).
+2. **Level-normalise:** Measure pre-normalization RMS (for the `-75.0 dBFS` dead-mic floor) and clipping fraction, then scale the waveform to `-23.0 dBFS` RMS (peak-capped at `0.99`) so quiet clean mics are not rejected.
+3. **Quality gate:** Compute frame-level SNR (`p90 - p15`) and active-speech duration/ratio (`>= p15 + 6 dB`) to label the clip `good`, `degraded`, or `insufficient`. Stop and return `"unknown"` if `insufficient`.
+4. **Cap to 5 s of active speech:** Extract up to `5.0 s` of active-speech samples from the normalized waveform (falling back to the first `5.0 s` if needed) to keep CPU inference fast.
+5. **ECAPA:** Run `speechbrain/lang-id-voxlingua107-ecapa` on CPU (`torch.set_num_threads(1)`) in a worker thread (`asyncio.to_thread`).
+6. **Confidence:** Apply softmax (`TEMPERATURE = 1.0`) to get the top ISO language code and score; multiply confidence by `0.85` when `audio_quality` is `degraded`.
+7. **Abstain below 0.60:** Return the predicted language code if final confidence is `>= 0.60` (requiring `>= ~0.706` raw confidence for `degraded` audio); otherwise return `"unknown"` with the computed confidence.

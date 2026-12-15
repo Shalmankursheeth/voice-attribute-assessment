@@ -8,3 +8,4 @@ scipy==1.18.1
 huggingface_hub==2.7.0
 speechbrain==1.1.2
 pytest==8.3.4
+httpx==0.29.0
