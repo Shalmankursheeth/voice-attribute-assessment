@@ -29,25 +29,25 @@ All unmeasured numbers are marked `ESTIMATE`. Targets from `README.md` are marke
 ---
 
 ## 2. Confidence Calibration & Abstention Thresholds
-- **Decision:** Map VoxLingua107 `"<code>: <Language Name>"` labels to ISO codes (`split(":", 1)[0]`), use uncalibrated softmax (`TEMPERATURE = 1.0`), scale confidence by `0.85` (`ESTIMATE`) on `degraded` audio, and abstain as `"unknown"` below `MIN_CONFIDENCE = 0.45` (`ESTIMATE`) for `good` or `0.55` (`ESTIMATE`) for `degraded`. *(Proposed change not yet applied: raise `MIN_CONFIDENCE` to **`0.60`** pending user approval.)*
+- **Decision:** Map VoxLingua107 `"<code>: <Language Name>"` labels to ISO codes (`split(":", 1)[0]`), use uncalibrated softmax (`TEMPERATURE = 1.0`), apply `DEGRADED_CONFIDENCE_SCALE = 0.85`, and set **`MIN_CONFIDENCE = 0.60`** for `good` audio and **`DEGRADED_MIN_CONFIDENCE = 0.60`** (post-scale) for `degraded` audio. Keeping the `0.85` scale with a `0.60` post-scale cutoff means `degraded` clips must reach `>= 0.60 / 0.85 ≈ 0.706` raw confidence (never looser than `good`), and no prediction is emitted below `0.60` reported confidence. Skip inference entirely on `insufficient` audio (`"unknown"`, `0.0`). **Note: these thresholds were chosen on `n=48` clips counted at two conditions (`16 kHz` and `8 kHz` G.711 μ-law), so they are provisional.**
 - **Alternatives rejected:**
-  - Raw softmax top-1 without thresholding: outputs noisy guesses on silence/tones/low-confidence clips (5s dummy zeros scored `0.2673`).
-  - Raising threshold above `0.75`: discards true positives in `[0.60, 0.75)` (`11/12` combined across 16k + 8k) while failing to prevent overconfident `hi/ur` or `ta->ml` errors (`0.75–0.99`).
-- **Evidence (measured on fresh `google/fleurs` split `idx 8..15`, `n=48` across `hi, en, ta, te, bn, ur`, with Option A+B active):**
-  - *16 kHz (`n=48`):* `34/48 (70.8%)` gated / `39/48 (81.2%)` raw (`hi 6/8`, `en 3/8` [`raw 7/8`, 5 blocked by `-50 dBFS`], `ta 7/8`, `te 8/8`, `bn 8/8`, `ur 2/8` [`raw 3/8`, `3`->`hi`]). Raw confidence buckets: `[0,0.45)` `0/2`, `[0.45,0.60)` `0/3`, `[0.60,0.75)` `7/7`, `[0.75,0.90)` `5/7`, `[0.90,1.0]` `27/29`.
-  - *8 kHz G.711 μ-law (`pcm_mulaw`, `n=48`):* `31/48 (64.6%)` gated / `36/48 (75.0%)` raw (`hi 3/8` [`3`->`ur`], `en 3/8` [`raw 6/8`], `ta 7/8`, `te 8/8`, `bn 8/8`, `ur 2/8` [`raw 4/8`]). Raw confidence buckets: `[0,0.45)` `0/1`, `[0.45,0.60)` `2/5`, `[0.60,0.75)` `4/5`, `[0.75,0.90)` `7/11`, `[0.90,1.0]` `23/26`.
-- **What would change my mind:** Larger eval sample (`>= 30` clips/language) showing `[0.45, 0.60)` accuracy `> 70%`, or applying temperature scaling once a larger calibration set is available.
+  - Keeping `MIN_CONFIDENCE = 0.45` / `DEGRADED_MIN_CONFIDENCE = 0.55`: `[0.45, 0.60)` raw confidence achieved `0/3` (`16 kHz`) and `2/5` (`8 kHz`) accuracy (`2/8 = 25%` combined), and a `0.55` degraded cutoff would emit predictions below `0.60` reported confidence.
+  - Raising threshold above `0.75`: discards true positives in `[0.60, 0.75)` (`11/12` combined) while failing to prevent overconfident `hi/ur` or `ta->ml` errors (`0.69–0.99`).
+- **Evidence (`google/fleurs` `idx 8..15`, `n=48` per condition; note these same clips exhibited the low-RMS and `ur/hi` failure modes before the fix, so this after-check is not fully independent):**
+  - *Before vs. After (`16 kHz`, `n=48`):* `34/48 (70.8%)` -> **`40/48 (83.3%)`** gated (`en` `3/8 -> 8/8`, `ur` `2/8 -> 3/8`, `hi` `6/8`, `ta` `7/8`, `te` `8/8`, `bn` `8/8`); quality flags `{good: 30, deg: 12, ins: 6}` -> `{good: 46, deg: 2, ins: 0}`; abstained (`n=3`, `0.3087–0.5324`).
+  - *Before vs. After (`8 kHz` G.711 μ-law, `n=48`):* `31/48 (64.6%)` -> **`35/48 (72.9%)`** gated (`en` `3/8 -> 6/8`, `ur` `2/8 -> 3/8`, `hi` `3/8`, `ta` `7/8`, `te` `8/8`, `bn` `8/8`); wrong non-unknown predictions dropped `8 -> 5` (`0.6912–0.9901`); abstained (`n=8`, `0.2624–0.5917`).
+- **What would change my mind:** Larger independent evaluation (`>= 30` clips/language across noisy/spontaneous speech) showing different optimal cutoffs or motivating temperature scaling.
 
 ---
 
 ## 3. Audio Quality Heuristics (`assess_quality`)
-- **Decision (current, unchanged pending OK):** Deterministic signal checks on 16 kHz mono float32 waveforms (`clip < 0.25% / 5%`, `SNR < 6 / 15 dB`, `RMS < -50 / -38 dBFS`, `eps = 1e-5`). **Proposed fix tested in memory (not applied yet):** measure clipping & dead-mic floor (`raw_rms >= -75 dBFS`) before normalizing waveform to `-23 dBFS` (peak-capped at `0.99`), then judge `assess_quality` and `predict` on normalized relative metrics (`SNR` + relative active speech `p15 + 6 dB`).
+- **Decision (applied):** Measure clipping (`< 0.25%` `good`, `0.25%–5%` `degraded`, `>= 5%` `insufficient`) and a pre-normalization dead-mic floor (`raw_rms_dbfs < -75.0` -> `insufficient`) on the raw waveform; then normalize waveform level to `-23.0 dBFS` (peak-capped at `0.99`) before `assess_quality` relative frame checks (`SNR < 6 / 15 dB`, `active >= p15 + 6 dB` with `>= 0.5s` and `>= 15%`) and before `extract_active_speech` + ECAPA inference. Removed the `-50 / -38 dBFS` absolute speech RMS gates.
 - **Alternatives rejected:**
   - Keeping `-50 / -38 dBFS` absolute speech RMS gates: falsely rejected `4/5` (`idx 3..7`) and `5/8` (`idx 8..15`) clean `en_us` FLEURS clips (`-58` to `-66 dBFS`) and downgraded `ur_pk` clips (`-38` to `-41 dBFS`).
-- **Evidence (in-memory test of proposed relative + `-23 dBFS` normalization):**
-  - *FLEURS cal (`idx 0..2`, `n=18`, 16 kHz):* accuracy improved from `15/18 (83.3%)` to **`17/18 (94.4%)`** (`en_us idx=0` `-48.6 dBFS` `unknown -> en 0.9588`; `en_us idx=2` `-62.0 dBFS` `insufficient -> en 0.9995`).
-  - *Synthetic edge cases:* `silence (3s)`, `-82 dB` dead-mic hum, `-72 dB` room+bump, `pure noise (3s)`, `0.5s slice`, `clipped (20x)`, and `0 dB` noise all stayed `insufficient`; `12x` clip stayed `degraded`; `20/10/5 dB` mixtures stayed `good/degraded/degraded`; `-44 dBFS` & `-65 dBFS` clean speech became `good`.
-- **What would change my mind:** If intermittent non-speech clicks/fan noise between `-75` and `-50 dBFS` frequently pass relative SNR checks in real calls -> add neural VAD (Silero VAD) or retain a `degraded` warning below `-55 dBFS`.
+- **Evidence:**
+  - *FLEURS cal (`idx 0..2`, `n=18`, 16 kHz):* `15/18 (83.3%)` -> **`17/18 (94.4%)`** (`en_us idx=0` `unknown -> en 0.9588`; `en_us idx=2` `insufficient -> en 0.9995`).
+  - *Synthetic edge cases (`pytest`):* `silence (3s)`, `-82 dBFS` dead-mic hum, `-65 dBFS` stationary noise, `-72 dBFS` room+bump, `pure noise (3s)`, `0.5s slice`, `clipped (20x)`, and `0 dB` noise all -> `insufficient`; `12x` clip -> `degraded`; `20/10/5 dB` mixtures -> `good/degraded/degraded`; `-44 dBFS` & `-65 dBFS` clean speech -> `good`.
+- **What would change my mind:** If intermittent non-speech noise between `-75` and `-50 dBFS` (clicks/taps/fans) passes relative SNR checks in real calls -> add neural VAD (Silero VAD) before normalization.
 
 ---
 

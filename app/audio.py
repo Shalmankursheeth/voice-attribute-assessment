@@ -32,8 +32,10 @@ FRAME_HOP_SEC = 0.010
 MIN_DURATION_SEC = 0.8
 GOOD_DURATION_SEC = 1.5
 
-MIN_RMS_DBFS = -50.0
-GOOD_RMS_DBFS = -38.0
+# Pre-normalization dead-mic / digital-silence floor; clean quiet speech down to
+# -66 dBFS passes and is level-normalized to -23 dBFS before relative checks.
+DEAD_MIC_RMS_DBFS = -75.0
+TARGET_NORM_RMS_DBFS = -23.0
 
 CLIP_AMPLITUDE = 0.99
 DEGRADED_CLIP_FRAC = 0.0025   # 0.25%
@@ -132,55 +134,77 @@ def load_audio(raw: bytes, target_sr: int = TARGET_SR) -> tuple[np.ndarray, int]
     return wave, target_sr
 
 
+def normalize_level(wave: np.ndarray, target_rms_dbfs: float = TARGET_NORM_RMS_DBFS) -> np.ndarray:
+    """Scale waveform to `target_rms_dbfs` while capping peaks below CLIP_AMPLITUDE."""
+    if wave.size == 0 or not np.all(np.isfinite(wave)):
+        return wave
+    rms = float(np.sqrt(np.mean(wave.astype(np.float64) ** 2)))
+    peak = float(np.max(np.abs(wave)))
+    if rms <= 0.0 or peak <= 0.0:
+        return wave
+    target_rms = 10.0 ** (target_rms_dbfs / 20.0)
+    gain = min(target_rms / rms, CLIP_AMPLITUDE / peak)
+    return np.ascontiguousarray(wave * gain, dtype=np.float32)
+
+
 def extract_active_speech(wave: np.ndarray, sr: int, max_sec: float = MAX_INFERENCE_SEC) -> np.ndarray:
-    """Return up to `max_sec` of active-speech samples (falling back to prefix if none detected)."""
+    """Return up to `max_sec` of active-speech samples from normalized audio (prefix fallback)."""
     if sr <= 0 or wave.ndim != 1 or wave.size == 0:
         return wave
+    norm = normalize_level(wave)
     max_samples = max(1, int(round(max_sec * sr)))
     win = max(1, int(FRAME_WIN_SEC * sr))
     hop = max(1, int(FRAME_HOP_SEC * sr))
-    if wave.size < win:
-        return wave[:max_samples]
+    if norm.size < win:
+        return norm[:max_samples]
 
-    starts = list(range(0, wave.size - win + 1, hop))
-    frames = np.stack([wave[s : s + win] for s in starts])
+    starts = list(range(0, norm.size - win + 1, hop))
+    frames = np.stack([norm[s : s + win] for s in starts])
     frame_rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
     frame_db = 20.0 * np.log10(np.maximum(frame_rms, EPS_FLOOR))
     p15 = float(np.percentile(frame_db, 15))
-    active_thresh_db = max(p15 + ACTIVE_OFFSET_DB, MIN_RMS_DBFS)
+    active_thresh_db = p15 + ACTIVE_OFFSET_DB
 
-    sample_mask = np.zeros(wave.size, dtype=bool)
+    sample_mask = np.zeros(norm.size, dtype=bool)
     for is_active, start in zip(frame_db >= active_thresh_db, starts):
         if is_active:
             sample_mask[start : start + win] = True
 
-    active = wave[sample_mask]
+    active = norm[sample_mask]
     min_active_samples = int(round(MIN_ACTIVE_SEC * sr))
     if active.size >= min_active_samples:
         return np.ascontiguousarray(active[:max_samples], dtype=np.float32)
-    return np.ascontiguousarray(wave[:max_samples], dtype=np.float32)
+    return np.ascontiguousarray(norm[:max_samples], dtype=np.float32)
 
 
 def assess_quality(wave: np.ndarray, sr: int) -> str:
-    """Return 'good' | 'degraded' | 'insufficient' from deterministic signal metrics."""
+    """Return 'good' | 'degraded' | 'insufficient' using pre-norm floor/clipping and post-norm relative metrics."""
     if sr <= 0 or wave.ndim != 1 or wave.size == 0 or not np.all(np.isfinite(wave)):
         return "insufficient"
 
     n = wave.size
     duration_s = n / float(sr)
 
-    rms = float(np.sqrt(np.mean(wave.astype(np.float64) ** 2)))
-    rms_dbfs = 20.0 * float(np.log10(max(rms, EPS_FLOOR)))
+    raw_rms = float(np.sqrt(np.mean(wave.astype(np.float64) ** 2)))
+    raw_rms_dbfs = 20.0 * float(np.log10(max(raw_rms, EPS_FLOOR)))
     clip_frac = float(np.mean(np.abs(wave) >= CLIP_AMPLITUDE))
 
+    if (
+        duration_s < MIN_DURATION_SEC
+        or raw_rms_dbfs < DEAD_MIC_RMS_DBFS
+        or clip_frac >= INSUFFICIENT_CLIP_FRAC
+    ):
+        return "insufficient"
+
+    norm = normalize_level(wave)
     win = max(1, int(FRAME_WIN_SEC * sr))
     hop = max(1, int(FRAME_HOP_SEC * sr))
     if n < win:
-        frames = wave[None, :]
+        frames = norm[None, :]
         step_s = duration_s
     else:
         starts = range(0, n - win + 1, hop)
-        frames = np.stack([wave[s : s + win] for s in starts])
+        frames = np.stack([norm[s : s + win] for s in starts])
         step_s = hop / float(sr)
 
     frame_rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
@@ -190,16 +214,12 @@ def assess_quality(wave: np.ndarray, sr: int) -> str:
     p90 = float(np.percentile(frame_db, 90))
     est_snr_db = p90 - p15
 
-    active_thresh_db = max(p15 + ACTIVE_OFFSET_DB, MIN_RMS_DBFS)
-    active_mask = frame_db >= active_thresh_db
+    active_mask = frame_db >= (p15 + ACTIVE_OFFSET_DB)
     active_s = float(np.sum(active_mask) * step_s)
     active_ratio = float(np.mean(active_mask))
 
     if (
-        duration_s < MIN_DURATION_SEC
-        or rms_dbfs < MIN_RMS_DBFS
-        or clip_frac >= INSUFFICIENT_CLIP_FRAC
-        or active_s < MIN_ACTIVE_SEC
+        active_s < MIN_ACTIVE_SEC
         or active_ratio < MIN_ACTIVE_RATIO
         or est_snr_db < MIN_SNR_DB
     ):
@@ -207,7 +227,6 @@ def assess_quality(wave: np.ndarray, sr: int) -> str:
 
     if (
         duration_s < GOOD_DURATION_SEC
-        or rms_dbfs < GOOD_RMS_DBFS
         or clip_frac >= DEGRADED_CLIP_FRAC
         or est_snr_db < GOOD_SNR_DB
     ):

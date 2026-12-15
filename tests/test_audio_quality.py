@@ -72,11 +72,29 @@ def test_quality_synthetic_table():
     w_sil, sr = load_audio(_encode_wav_bytes(silence))
     assert assess_quality(w_sil, sr) == "insufficient"
 
-    # Very quiet (-44 dBFS speech) -> degraded
+    # Very quiet clean speech (-44 dBFS and -65 dBFS) -> good after level normalization
     cur_rms = float(np.sqrt(np.mean(clean.astype(np.float64) ** 2)))
-    quiet = clean * ((10.0 ** (-44.0 / 20.0)) / cur_rms)
-    w_quiet, sr = load_audio(_encode_wav_bytes(quiet))
-    assert assess_quality(w_quiet, sr) == "degraded"
+    quiet_44 = clean * ((10.0 ** (-44.0 / 20.0)) / cur_rms)
+    w_quiet_44, sr = load_audio(_encode_wav_bytes(quiet_44))
+    assert assess_quality(w_quiet_44, sr) == "good"
+
+    quiet_65 = clean * ((10.0 ** (-65.0 / 20.0)) / cur_rms)
+    w_quiet_65, sr = load_audio(_encode_wav_bytes(quiet_65))
+    assert assess_quality(w_quiet_65, sr) == "good"
+
+    # Quiet noise / dead-mic cases -> insufficient
+    dead_mic_82 = rng.normal(0.0, 10.0 ** (-82.0 / 20.0), 3 * TARGET_SR).astype(np.float32)
+    w_dead, sr = load_audio(_encode_wav_bytes(dead_mic_82))
+    assert assess_quality(w_dead, sr) == "insufficient"
+
+    quiet_noise_65 = rng.normal(0.0, 10.0 ** (-65.0 / 20.0), 3 * TARGET_SR).astype(np.float32)
+    w_qnoise, sr = load_audio(_encode_wav_bytes(quiet_noise_65))
+    assert assess_quality(w_qnoise, sr) == "insufficient"
+
+    room_bump_72 = rng.normal(0.0, 10.0 ** (-72.0 / 20.0), 3 * TARGET_SR).astype(np.float32)
+    room_bump_72[16000:16800] += 0.002
+    w_bump, sr = load_audio(_encode_wav_bytes(room_bump_72))
+    assert assess_quality(w_bump, sr) == "insufficient"
 
     # Clipped (12x gain, ~1.62% clipped) -> degraded; (20x gain, ~6.99% clipped) -> insufficient
     w_clip_mod, sr = load_audio(_encode_wav_bytes(np.clip(clean * 12.0, -1.0, 1.0)))

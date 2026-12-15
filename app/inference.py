@@ -10,7 +10,7 @@ import torch
 from speechbrain.inference.classifiers import EncoderClassifier
 from speechbrain.utils.fetching import LocalStrategy
 
-from app.audio import MAX_INFERENCE_SEC, extract_active_speech
+from app.audio import MAX_INFERENCE_SEC, extract_active_speech, normalize_level
 from app.models import Attribute
 
 MODEL_SOURCE = "speechbrain/lang-id-voxlingua107-ecapa"
@@ -20,12 +20,13 @@ DEFAULT_MODEL_DIR = Path("pretrained_models/lang-id-voxlingua107-ecapa")
 TORCH_NUM_THREADS = 1
 WARMUP_SAMPLES = 5 * 16000
 
-# Uncalibrated softmax (T=1.0) + ESTIMATE abstention / degraded-quality cutoffs
-# pending multi-language accuracy evaluation (see DECISIONS.md & LIMITS.md).
+# Provisional thresholds chosen on n=48 clips across 16 kHz and 8 kHz G.711
+# (see DECISIONS.md #2): degraded clips scale confidence by 0.85 and share the
+# 0.60 post-scale floor (requiring >= ~0.706 raw confidence before penalty).
 TEMPERATURE = 1.0
-MIN_CONFIDENCE = 0.45
+MIN_CONFIDENCE = 0.60
 DEGRADED_CONFIDENCE_SCALE = 0.85
-DEGRADED_MIN_CONFIDENCE = 0.55
+DEGRADED_MIN_CONFIDENCE = 0.60
 
 
 class Predictor:
@@ -82,7 +83,8 @@ class Predictor:
         self.warmup()
         assert self._model is not None
 
-        clipped_wave = extract_active_speech(wave, sr, max_sec=MAX_INFERENCE_SEC)
+        norm_wave = normalize_level(wave)
+        clipped_wave = extract_active_speech(norm_wave, sr, max_sec=MAX_INFERENCE_SEC)
         wav_tensor = torch.from_numpy(np.ascontiguousarray(clipped_wave, dtype=np.float32)).unsqueeze(0)
         with torch.inference_mode():
             out_prob, _, _, _ = self._model.classify_batch(wav_tensor)
