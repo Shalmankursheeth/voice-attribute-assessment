@@ -10,6 +10,7 @@ import torch
 from speechbrain.inference.classifiers import EncoderClassifier
 from speechbrain.utils.fetching import LocalStrategy
 
+from app.audio import MAX_INFERENCE_SEC, extract_active_speech
 from app.models import Attribute
 
 MODEL_SOURCE = "speechbrain/lang-id-voxlingua107-ecapa"
@@ -81,7 +82,8 @@ class Predictor:
         self.warmup()
         assert self._model is not None
 
-        wav_tensor = torch.from_numpy(np.ascontiguousarray(wave, dtype=np.float32)).unsqueeze(0)
+        clipped_wave = extract_active_speech(wave, sr, max_sec=MAX_INFERENCE_SEC)
+        wav_tensor = torch.from_numpy(np.ascontiguousarray(clipped_wave, dtype=np.float32)).unsqueeze(0)
         with torch.inference_mode():
             out_prob, _, _, _ = self._model.classify_batch(wav_tensor)
 

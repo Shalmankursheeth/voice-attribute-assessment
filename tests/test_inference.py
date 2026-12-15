@@ -40,3 +40,19 @@ def test_ecapa_abstains_on_synthetic_tone_and_respects_degraded_scaling():
         assert out_good["language"].prediction == "unknown"
     assert out_good["gender"].prediction == "unknown"
     assert out_good["age_bracket"].prediction == "unknown"
+
+
+@pytest.mark.skipif(not MODEL_CACHED, reason="ECAPA weights not cached locally; skipping offline model test")
+def test_ecapa_caps_model_input_tensor_to_5s(monkeypatch):
+    app_predictor.warmup()
+    seen_lengths: list[int] = []
+    orig_classify = app_predictor._model.classify_batch
+
+    def _spy_classify(wav_tensor, *args, **kwargs):
+        seen_lengths.append(int(wav_tensor.shape[-1]))
+        return orig_classify(wav_tensor, *args, **kwargs)
+
+    monkeypatch.setattr(app_predictor._model, "classify_batch", _spy_classify)
+    long_wave = np.sin(2.0 * np.pi * 140.0 * (np.arange(12 * TARGET_SR, dtype=np.float32) / TARGET_SR)) * 0.1
+    app_predictor.predict(long_wave.astype(np.float32), TARGET_SR, quality="good")
+    assert seen_lengths == [5 * TARGET_SR]

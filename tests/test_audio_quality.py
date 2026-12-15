@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import subprocess
 import wave
 from pathlib import Path
 
@@ -12,9 +13,11 @@ from fastapi.testclient import TestClient
 
 from app.audio import (
     MAX_DECODE_SEC,
+    MAX_INFERENCE_SEC,
     TARGET_SR,
     AudioDecodeError,
     assess_quality,
+    extract_active_speech,
     load_audio,
 )
 from app.main import MAX_UPLOAD_BYTES, app
@@ -180,3 +183,51 @@ def test_optional_local_sample_quality():
     raw = SAMPLE_WAV.read_bytes()
     wave_arr, sr = load_audio(raw)
     assert assess_quality(wave_arr, sr) == "good"
+
+
+def test_soundfile_wav_fast_path_skips_ffmpeg(monkeypatch):
+    wav_bytes = _encode_wav_bytes(_make_synthetic_speech(3.0))
+
+    def _fail_if_ffmpeg_called(*_args, **_kwargs):
+        raise AssertionError("ffmpeg should not be called for 16 kHz RIFF/WAVE")
+
+    monkeypatch.setattr("app.audio.subprocess.run", _fail_if_ffmpeg_called)
+    wave_arr, sr = load_audio(wav_bytes)
+    assert sr == TARGET_SR
+    assert wave_arr.size == 3 * TARGET_SR
+    assert assess_quality(wave_arr, sr) == "good"
+
+
+def test_ffmpeg_fallback_path_decodes_compressed_and_8k_mulaw():
+    wav_bytes = _encode_wav_bytes(_make_synthetic_speech(3.0))
+
+    # 1. Compressed OGG/Opus -> must decode via ffmpeg fallback
+    p_ogg = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"],
+        input=wav_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert p_ogg.returncode == 0 and p_ogg.stdout
+    w_ogg, sr_ogg = load_audio(p_ogg.stdout)
+    assert sr_ogg == TARGET_SR
+    assert w_ogg.size > int(2.8 * TARGET_SR)
+    assert assess_quality(w_ogg, sr_ogg) == "good"
+
+    # 2. 8 kHz G.711 mu-law WAV -> non-target sample rate must resample via ffmpeg
+    p_ulaw = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "8000", "-c:a", "pcm_mulaw", "-f", "wav", "pipe:1"],
+        input=wav_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert p_ulaw.returncode == 0 and p_ulaw.stdout
+    w_ulaw, sr_ulaw = load_audio(p_ulaw.stdout)
+    assert sr_ulaw == TARGET_SR
+    assert abs(w_ulaw.size - 3 * TARGET_SR) <= 320
+    assert assess_quality(w_ulaw, sr_ulaw) == "good"
+
+
+def test_extract_active_speech_caps_at_5s_and_trims_silence():
+    speech = _make_synthetic_speech(20.0)
+    lead_sil = np.zeros(2 * TARGET_SR, dtype=np.float32)
+    combined = np.concatenate([lead_sil, speech])
+    trimmed = extract_active_speech(combined, TARGET_SR, max_sec=MAX_INFERENCE_SEC)
+    assert trimmed.size == int(round(MAX_INFERENCE_SEC * TARGET_SR))
+    assert float(np.sqrt(np.mean(trimmed[:1600] ** 2))) > 1e-3
